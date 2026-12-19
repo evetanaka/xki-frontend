@@ -1,15 +1,13 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Shield, Wallet, Clock, CheckCircle, Coins, Percent, Check,
-  RefreshCw, Download, Upload, Database, Inbox, X, Save,
+  RefreshCw, Download, Database, Inbox, X, Save,
   Plus, Vote, Edit, Trash2, CheckCircle2, Search, ShieldCheck, Users, Loader,
 } from 'lucide-react';
-import { API_BASE, CHAIN_ID } from '../lib/constants';
-import { useKeplrWallet } from '../hooks/useKeplrWallet';
+import { API_BASE } from '../lib/constants';
+import { clearAdminSession, getAdminSession, loginAdminWithKeplr } from '../lib/adminAuth';
 
 /* ─── helpers ─── */
-
-const ADMIN_WALLET = 'ki1ypnke0r4uk6u82w4gh73kc5tz0qsn0ahek0653';
 
 function formatNumber(n: number): string { return new Intl.NumberFormat().format(n); }
 function formatXKI(uxki: number | string | null): string {
@@ -33,7 +31,7 @@ async function apiCall(endpoint: string, token: string, options: RequestInit = {
     ...options,
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...options.headers },
   });
-  if (res.status === 401) { sessionStorage.removeItem('xki_admin_auth'); location.reload(); return; }
+  if (res.status === 401) { clearAdminSession(); location.reload(); return; }
   return res.json();
 }
 
@@ -42,7 +40,6 @@ async function apiCall(endpoint: string, token: string, options: RequestInit = {
    ══════════════════════════════════════ */
 
 function AuthScreen({ onAuth }: { onAuth: (token: string, address: string) => void }) {
-  const wallet = useKeplrWallet();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -50,28 +47,11 @@ function AuthScreen({ onAuth }: { onAuth: (token: string, address: string) => vo
     setError(null);
     setBusy(true);
     try {
-      if (!window.keplr) { setError('Keplr wallet not found'); setBusy(false); return; }
-      await window.keplr.enable(CHAIN_ID);
-      const signer = (window.keplr as any).getOfflineSigner(CHAIN_ID);
-      const accounts = await signer.getAccounts();
-      const address = accounts[0]?.address;
-      if (address !== ADMIN_WALLET) { setError('Access denied. This wallet is not authorized.'); setBusy(false); return; }
-
-      const timestamp = Date.now();
-      const message = `XKI Migration Admin Auth\nTimestamp: ${timestamp}`;
-      const sig = await window.keplr.signArbitrary(CHAIN_ID, address, message);
-
-      const res = await fetch(`${API_BASE}/admin/auth`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ address, message, signature: sig.signature, pubKey: sig.pub_key.value, timestamp }),
-      });
-      if (!res.ok) { const e = await res.json(); throw new Error(e.error || 'Authentication failed'); }
-      const data = await res.json();
-      sessionStorage.setItem('xki_admin_auth', JSON.stringify({ address, token: data.token }));
-      onAuth(data.token, address);
+      // The server gives a single-use message, Keplr signs it, the server returns a token
+      const session = await loginAdminWithKeplr();
+      onAuth(session.token, session.address);
     } catch (e: any) {
-      setError(e.message);
+      setError(e.message || 'Authentication failed');
     }
     setBusy(false);
   };
@@ -137,27 +117,13 @@ function StatsGrid({ token }: { token: string }) {
    ══════════════════════════════════════ */
 
 function ImportSection({ token }: { token: string }) {
-  const [csvUrl, setCsvUrl] = useState('https://claim.foundation.ki/snapshot.csv');
   const [eligible, setEligible] = useState('--');
-  const [result, setResult] = useState<{ ok: boolean; text: string } | null>(null);
-  const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     apiCall('/admin/import-stats', token).then((d) => setEligible(formatNumber(d.eligibleAddresses || 0))).catch(() => {});
   }, [token]);
 
-  const doImport = async () => {
-    setBusy(true); setResult(null);
-    try {
-      const data = await apiCall('/admin/import-snapshot', token, {
-        method: 'POST', body: JSON.stringify({ csvUrl, minBalance: 0 }),
-      });
-      setResult({ ok: !!data.success, text: data.success ? `✓ ${data.message}` : `✗ ${data.error || 'Import failed'}` });
-      if (data.success) apiCall('/admin/import-stats', token).then((d) => setEligible(formatNumber(d.eligibleAddresses || 0)));
-    } catch (e: any) { setResult({ ok: false, text: `✗ ${e.message}` }); }
-    setBusy(false);
-  };
-
+  // Import by URL was removed from the API: a snapshot is now imported on the server.
   return (
     <section className="glass-panel p-6">
       <div className="flex items-center justify-between mb-4">
@@ -167,16 +133,12 @@ function ImportSection({ token }: { token: string }) {
         </div>
         <span className="text-[10px] uppercase tracking-widest text-gray-500">{eligible} addresses loaded</span>
       </div>
-      <div className="flex flex-wrap items-center gap-4">
-        <input value={csvUrl} onChange={(e) => setCsvUrl(e.target.value)}
-          className="flex-1 min-w-[300px] bg-transparent border border-white/10 py-2 px-4 text-sm font-mono text-white placeholder-gray-600 focus:outline-none focus:border-white/30 transition-colors" />
-        <button onClick={doImport} disabled={busy}
-          className="px-4 py-2 bg-purple-600 text-white text-[10px] uppercase tracking-widest hover:bg-purple-500 transition-all flex items-center gap-2 disabled:opacity-50">
-          <Upload className="w-3 h-3" />
-          {busy ? 'Importing...' : 'Import Snapshot'}
-        </button>
-      </div>
-      {result && <p className={`mt-4 text-sm ${result.ok ? 'text-emerald-400' : 'text-red-400'}`}>{result.text}</p>}
+      <p className="text-sm text-gray-400 leading-relaxed">
+        Importing a snapshot from this page is no longer possible. Run this command on the server:
+      </p>
+      <code className="block mt-3 bg-white/5 border border-white/10 py-2 px-4 text-xs font-mono text-white overflow-x-auto">
+        php bin/console app:import-snapshot &lt;file.csv&gt; [min_balance]
+      </code>
     </section>
   );
 }
@@ -1003,18 +965,8 @@ function ProposalDetailModal({ proposal, token, onClose, onEdit, onFinalized }: 
    ══════════════════════════════════════ */
 
 export default function AdminPage() {
-  const [auth, setAuth] = useState<{ token: string; address: string } | null>(null);
-
-  // Restore session
-  useEffect(() => {
-    const stored = sessionStorage.getItem('xki_admin_auth');
-    if (stored) {
-      try {
-        const data = JSON.parse(stored);
-        if (data.address === ADMIN_WALLET && data.token) setAuth(data);
-      } catch { sessionStorage.removeItem('xki_admin_auth'); }
-    }
-  }, []);
+  // Restore the session stored by a previous login, if any
+  const [auth, setAuth] = useState<{ token: string; address: string } | null>(() => getAdminSession());
 
   return (
     <>

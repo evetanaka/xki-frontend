@@ -699,6 +699,18 @@ const STEP_TITLES: Record<number, string> = {
 
 type SpecialStatus = 'completed' | 'pending' | 'approved' | 'rejected' | null;
 
+/** Readable text of an API error (the API answers { "error": "..." }). */
+function apiErrorMessage(e: unknown, fallback: string): string {
+  const raw = e instanceof Error ? e.message : '';
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed.error === 'string') return parsed.error;
+  } catch {
+    // not JSON: use the raw text below
+  }
+  return raw && raw.length < 200 && !raw.trimStart().startsWith('<') ? raw : fallback;
+}
+
 export default function ClaimPage() {
   const wallet = useKeplrWallet();
   const [step, setStep] = useState(1);
@@ -708,6 +720,7 @@ export default function ClaimPage() {
   const [nonce, setNonce] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [claimId, setClaimId] = useState<string | null>(null);
+  const [claimError, setClaimError] = useState<string | null>(null);
   const [specialStatus, setSpecialStatus] = useState<SpecialStatus>(null);
   const [claimsPaused, setClaimsPaused] = useState(false);
 
@@ -729,6 +742,7 @@ export default function ClaimPage() {
 
   /* ─── Keplr connect & eligibility ─── */
   const connectAndCheck = useCallback(async () => {
+    setClaimError(null);
     setIsProcessing(true);
     try {
       await wallet.connect();
@@ -750,10 +764,9 @@ export default function ClaimPage() {
         else if (data.rejected) { setBalance(data.balance || data.amount); setSpecialStatus('rejected'); }
         else if (data.eligible) { setBalance(data.balance); setStep(2); }
         else { alert('This address is not eligible for migration.'); }
-      } catch {
-        // Demo mode
-        setBalance('45230000000');
-        setStep(2);
+      } catch (e) {
+        // Never show a made-up balance: say that the check failed
+        setClaimError(apiErrorMessage(e, 'Could not check eligibility. Please try again later.'));
       }
       setIsProcessing(false);
     })();
@@ -762,42 +775,46 @@ export default function ClaimPage() {
   /* ─── Step 3 → prepare claim ─── */
   const handleEthSubmit = async (eth: string) => {
     setEthAddress(eth);
+    setClaimError(null);
     setIsProcessing(true);
     try {
+      // The API returns the nonce and the exact message to sign (it names this Ethereum address)
       const data = await api.prepareClaim({ kiAddress: wallet.address!, ethAddress: eth });
+      if (!data?.nonce || !data?.message) throw new Error('Could not prepare the claim. Please try again.');
       setNonce(data.nonce);
       setMessage(data.message);
-    } catch {
-      setNonce('demo-nonce');
-      setMessage('Sign this message to claim your XKI tokens');
+      setStep(4);
+    } catch (e) {
+      setClaimError(apiErrorMessage(e, 'Could not prepare the claim. Please try again.'));
     }
     setIsProcessing(false);
-    setStep(4);
   };
 
   /* ─── Step 4 → sign & submit ─── */
   const handleSign = async () => {
+    setClaimError(null);
+    if (!window.keplr || !wallet.address || !nonce || !message) {
+      setClaimError('Wallet not connected or claim not prepared. Please start again.');
+      return;
+    }
     setIsProcessing(true);
     try {
-      if (window.keplr && wallet.address) {
-        const sig = await window.keplr.signArbitrary('kichain-2', wallet.address, message || 'Sign to claim XKI tokens');
-        const data = await api.submitClaim({
-          kiAddress: wallet.address,
-          ethAddress,
-          signature: sig.signature,
-          pubKey: sig.pub_key.value,
-          nonce: nonce || '',
-        });
-        if (data.success) setClaimId(data.claimId);
-      }
+      const sig = await window.keplr.signArbitrary('kichain-2', wallet.address, message);
+      const data = await api.submitClaim({
+        kiAddress: wallet.address,
+        ethAddress,
+        signature: sig.signature,
+        pubKey: sig.pub_key.value,
+        nonce,
+      });
+      // Success is shown only with a claim id that comes from the API
+      if (!data?.success || !data?.claimId) throw new Error('The claim was not registered. Please try again.');
+      setClaimId(String(data.claimId));
+      setStep(5);
     } catch (e) {
-      console.log('Sign flow:', e);
-    }
-    if (!claimId) {
-      setClaimId(`#${Math.random().toString(36).substr(2, 4).toUpperCase()}-XKI-MIG`);
+      setClaimError(apiErrorMessage(e, 'The claim was not registered. Please try again.'));
     }
     setIsProcessing(false);
-    setStep(5);
   };
 
   /* ─── Disconnect ─── */
@@ -809,6 +826,7 @@ export default function ClaimPage() {
     setNonce(null);
     setMessage(null);
     setClaimId(null);
+    setClaimError(null);
     setSpecialStatus(null);
   };
 
@@ -891,6 +909,9 @@ export default function ClaimPage() {
 
             <div className="flex-grow flex flex-col justify-center transition-opacity duration-500">
               {renderStepContent()}
+              {claimError && (
+                <p role="alert" className="mt-6 text-xs text-red-400 text-center leading-relaxed">{claimError}</p>
+              )}
             </div>
           </div>
         </div>
