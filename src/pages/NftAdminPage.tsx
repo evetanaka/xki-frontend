@@ -1,13 +1,10 @@
 import { useState, useEffect, useCallback } from 'react';
-import { useKeplrWallet } from '../hooks/useKeplrWallet';
-import { CHAIN_ID } from '../lib/constants';
+import { API_BASE } from '../lib/constants';
+import { clearAdminSession, getAdminSession, loginAdminWithKeplr } from '../lib/adminAuth';
 import {
   RefreshCw, Download, Search, ChevronLeft, ChevronRight,
   Loader2, AlertCircle, Check, Edit3, Save, X,
 } from 'lucide-react';
-
-const ADMIN_WALLET = 'ki1ypnke0r4uk6u82w4gh73kc5tz0qsn0ahek0653';
-const ADMIN_KEY = 'TonApiKeySecrete123';
 
 /* ── Helpers ── */
 function fmt(n: number | string): string {
@@ -20,12 +17,23 @@ function truncAddr(s: string, len = 12): string {
   return s.slice(0, len / 2 + 2) + '...' + s.slice(-len / 2);
 }
 
-/* ── Admin API wrapper with X-Admin-Key ── */
+/* ── Admin API wrapper: sends the admin token obtained by signing with the wallet ── */
 function adminFetch(path: string, options?: RequestInit) {
-  return fetch(`${(import.meta as any).env?.VITE_API_BASE || 'https://api.foundation.ki/api'}${path}`, {
-    headers: { 'Content-Type': 'application/json', 'X-Admin-Key': ADMIN_KEY, ...options?.headers },
+  const session = getAdminSession();
+  return fetch(`${API_BASE}${path}`, {
     ...options,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(session ? { Authorization: `Bearer ${session.token}` } : {}),
+      ...options?.headers,
+    },
   }).then(async res => {
+    if (res.status === 401) {
+      // Token missing or expired: back to the login screen
+      clearAdminSession();
+      location.reload();
+      throw new Error('Session expired');
+    }
     if (!res.ok) {
       const body = await res.text();
       throw new Error(body || `HTTP ${res.status}`);
@@ -72,15 +80,8 @@ function AuthGate({ onAuth }: { onAuth: () => void }) {
           stakeCurrency: { coinDenom: 'XKI', coinMinimalDenom: 'uxki', coinDecimals: 6 },
         });
       }
-      await window.keplr.enable(CHAIN_ID);
-      const signer = (window.keplr as any).getOfflineSigner(CHAIN_ID);
-      const accounts = await signer.getAccounts();
-      const address = accounts[0]?.address;
-      if (address !== ADMIN_WALLET) {
-        setError('Access denied. This wallet is not authorized.');
-        setLoading(false);
-        return;
-      }
+      // Same login as the $XKI admin page: the wallet signs a single-use message from the server
+      await loginAdminWithKeplr();
       onAuth();
     } catch (e: any) {
       setError(e.message || 'Authentication failed');
@@ -314,7 +315,7 @@ function StatusModal({ claimIds, onClose, onSaved }: { claimIds: number[]; onClo
 
 /* ── Main Admin Page ── */
 export default function NftAdminPage() {
-  const [authed, setAuthed] = useState(false);
+  const [authed, setAuthed] = useState(() => getAdminSession() !== null);
   const [stats, setStats] = useState<any>(null);
   const [claims, setClaims] = useState<any[]>([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 50, total: 0, pages: 0 });
@@ -361,7 +362,6 @@ export default function NftAdminPage() {
   const toggleAll = () => setSelected(s => s.length === claims.length ? [] : claims.map(c => c.id));
 
   if (!authed) return <AuthGate onAuth={() => setAuthed(true)} />;
-  // Note: useKeplrWallet imported but wallet state managed by AuthGate directly
 
   return (
     <main className="flex-1" style={{ background: '#050505' }}>
